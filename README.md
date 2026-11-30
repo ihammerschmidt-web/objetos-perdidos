@@ -3,7 +3,7 @@
 App web instalable (PWA) para que la comunidad de FIUBA **publique y reclame objetos perdidos**.
 
 - El **personal** publica los objetos que encuentra y dónde retirarlos.
-- Los **alumnos** publican lo que perdieron (y dónde), y pueden reclamar objetos encontrados.
+- Los **alumnos** publican lo que perdieron (y dónde) y lo que encuentran, y pueden reclamar objetos encontrados.
 - Cualquiera puede **ver y buscar** el listado sin cuenta; para publicar o reclamar hace falta registrarse con un **mail @fi.uba.ar**.
 
 Es una PWA: funciona en el navegador y se puede **instalar en el celular** como una app, sin pasar por tiendas.
@@ -13,8 +13,8 @@ Es una PWA: funciona en el navegador y se puede **instalar en el celular** como 
 | Quién | Qué puede hacer |
 |---|---|
 | Visitante | Ver y buscar objetos encontrados y perdidos |
-| Alumno (cuenta) | Publicar objetos perdidos, reclamar objetos encontrados, avisar que encontró algo perdido, ver el estado de sus reclamos |
-| Personal | Todo lo anterior + publicar objetos encontrados, aprobar/rechazar reclamos, marcar como resuelto y eliminar cualquier publicación |
+| Alumno (cuenta) | Publicar objetos perdidos y encontrados, reclamar objetos, aprobar los reclamos de sus propias publicaciones y ver el estado de sus reclamos |
+| Personal | Todo lo anterior + aprobar/rechazar cualquier reclamo, marcar como resuelto y eliminar cualquier publicación |
 
 Un **reclamo** incluye un mensaje (para demostrar que el objeto es suyo) y un dato de contacto. Solo lo ven quien reclama, quien publicó y el personal.
 
@@ -23,6 +23,7 @@ Un **reclamo** incluye un mensaje (para demostrar que el objeto es suyo) y un da
 - HTML, CSS y JavaScript (módulos ES), sin frameworks ni paso de compilación
 - [Supabase](https://supabase.com) (Postgres + Auth + Storage) con reglas de seguridad por fila (RLS)
 - PWA: `manifest.webmanifest` + `sw.js`
+- Supabase Edge Function (`moderate-photo`) + API de Anthropic para revisar las fotos antes de publicarlas
 
 ## Estructura
 
@@ -36,8 +37,10 @@ objetos-perdidos/
 ├── icons/icon.svg
 ├── manifest.webmanifest
 ├── sw.js               # service worker
-├── supabase/schema.sql          # tablas, reglas de seguridad y bucket de fotos
-└── supabase/restrict-domain.sql # restringe el registro a @fi.uba.ar
+├── supabase/schema.sql          # tablas, reglas de seguridad y buckets de fotos
+├── supabase/restrict-domain.sql # restringe el registro a @fi.uba.ar
+├── supabase/photo-moderation.sql # control automático de fotos (bucket privado, registro, reglas)
+└── supabase/functions/moderate-photo/index.ts # función que revisa las fotos con IA
 ```
 
 ## Puesta en marcha
@@ -55,6 +58,26 @@ En el mismo SQL Editor, ejecutá [`supabase/restrict-domain.sql`](supabase/restr
 ### 1c. Sede y horario
 
 Ejecutá también [`supabase/add-location-fields.sql`](supabase/add-location-fields.sql). Agrega a las publicaciones la **sede** y la **franja horaria** (desde/hasta). La lista de sedes se edita en `js/config.js` (`SEDES`).
+
+### 1d. Control automático de fotos (IA)
+
+Cada foto se revisa **antes** de publicarse. Se rechazan las imágenes con contenido sexual u obsceno, violento u ofensivo, y los documentos o tarjetas con números legibles (DNI, número de trámite, tarjetas, etc.): quien sube la foto ve un mensaje y tiene que taparlos y volver a subirla.
+
+Cómo funciona: la app sube la foto a un bucket **privado** → la función `moderate-photo` la analiza con la API de Anthropic → si la aprueba, la copia al bucket público y devuelve la URL. La app ya no puede escribir en el bucket público ni apuntar una publicación a una foto que no haya pasado la revisión (lo fuerza la base de datos). Si la IA no responde, la foto **no** se publica.
+
+Puesta en marcha:
+
+1. En el SQL Editor ejecutá [`supabase/photo-moderation.sql`](supabase/photo-moderation.sql).
+2. Creá una clave en [console.anthropic.com](https://console.anthropic.com) (API keys), cargá un poco de crédito y **definí un límite de gasto mensual**.
+3. En Supabase: **Edge Functions → Secrets** y agregá `ANTHROPIC_API_KEY` con esa clave. Nunca la pongas en el código ni en el repositorio.
+4. En Supabase: **Edge Functions → Deploy a new function → Via Editor**. Nombre: `moderate-photo`. Pegá el contenido de [`supabase/functions/moderate-photo/index.ts`](supabase/functions/moderate-photo/index.ts), **desactivá "Verify JWT"** (la función valida al usuario por su cuenta) y desplegala.
+
+Límites y costos:
+
+- Ninguna IA es infalible: puede dejar pasar algo o rechazar una foto válida. El personal puede eliminar cualquier publicación.
+- Cada foto hace una llamada de pago a la API (costo bajo, ver precios del modelo). Hay un tope por usuario de 30 revisiones por hora (`CONFIG.maxChecksPerHour`).
+- Las fotos rechazadas se borran; en la tabla `photo_checks` solo queda el resultado (aprobada/rechazada) y el motivo, no la imagen.
+- Si querés ser más estricto y rechazar **cualquier** documento aunque tenga los números tapados, poné `blockAnyIdDocument: true` en la función.
 
 ### 2. Configurar la app
 
@@ -137,7 +160,8 @@ git push -u origin main
 - [x] Sede, aula y horario en cada publicación
 - [x] Vista interactiva de Sedes de FIUBA con fotos e información de referencia
 - [x] Chatbot / Asistente con IA para buscar objetos y guiar a la comunidad (Gemini)
-- [ ] Moderación con IA al publicar (datos personales como DNI, contenido sexual o inapropiado, también en fotos)
+- [x] Moderación con IA de las fotos al publicar (datos personales como DNI, contenido sexual o inapropiado)
+- [ ] Moderación con IA también del texto de las publicaciones
 - [ ] Notificaciones por mail cuando se aprueba un reclamo
 - [ ] Panel del personal con estadísticas y filtros
 - [ ] Vencimiento automático de publicaciones antiguas

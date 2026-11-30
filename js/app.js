@@ -10,6 +10,28 @@ const isAllowedEmail = (email) => email.trim().toLowerCase().endsWith('@' + ALLO
 
 const CAMPUSES = ['Paseo Colón', 'Las Heras', 'Ciudad Universitaria'];
 
+const ALLOWED_PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+
+// Sube la foto a una zona PRIVADA y pide a la función "moderate-photo" que la revise.
+// Solo si la IA la aprueba, la función la publica y devuelve la URL pública.
+async function uploadAndReviewPhoto(file) {
+  const safe = file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-80) || 'foto';
+  const path = `${state.user.id}/${Date.now()}-${safe}`;
+  const up = await sb.storage.from('item-photos-pending').upload(path, file, { contentType: file.type });
+  if (up.error) throw up.error;
+  const { data, error } = await sb.functions.invoke('moderate-photo', { body: { path } });
+  if (error) {
+    let msg = 'No pudimos revisar la foto. Probá de nuevo en unos minutos.';
+    try {
+      const j = await error.context?.json?.();
+      if (j?.message) msg = j.message;
+    } catch { /* se usa el mensaje genérico */ }
+    throw new Error(msg);
+  }
+  if (!data?.ok) throw new Error(data?.message || 'La foto no pasó la revisión.');
+  return data.url;
+}
+
 const IMG_PASEO_COLON = 'src/assets/images/real_paseo_colon.jpg';
 const IMG_LAS_HERAS = 'src/assets/images/real_las_heras.jpg';
 const IMG_CIUDAD_UNIV = 'src/assets/images/real_ciudad_univ.jpg';
@@ -614,7 +636,7 @@ function viewNew() {
           <div>
             <label for="type">Tipo de publicación</label>
             <select id="type">
-              ${staff ? '<option value="found">Objeto encontrado (en resguardo)</option>' : ''}
+              <option value="found">${staff ? 'Objeto encontrado (en resguardo)' : 'Encontré un objeto'}</option>
               <option value="lost" ${staff ? '' : 'selected'}>Algo que perdí</option>
             </select>
           </div>
@@ -646,15 +668,17 @@ function viewNew() {
         </div>
 
         <div id="pickupWrap" hidden>
-          <label for="pickup">Dónde retirarlo</label>
-          <input id="pickup" maxlength="150" placeholder="Ej: Bedelía Planta Baja, de 9 a 19 hs">
+          <label for="pickup">Dónde está ahora / dónde retirarlo</label>
+          <input id="pickup" maxlength="150" placeholder="Ej: Lo dejé en Bedelía PB (9 a 19 hs) o lo tengo yo">
+          <p class="muted small" id="foundWarn" style="margin-top:6px">No escribas datos personales (número de DNI, de tarjeta, etc.). Si encontraste documentos o tarjetas, entregalos en Bedelía y publicá solo que los encontraste.</p>
         </div>
 
         <label for="desc">Descripción</label>
         <textarea id="desc" maxlength="1000" placeholder="Color, marca, estado o detalles útiles (si es un objeto encontrado, podés reservar algún detalle clave para validar al dueño)."></textarea>
 
         <label for="photo">Fotografía (opcional, máx. 5 MB)</label>
-        <input id="photo" type="file" accept="image/*">
+        <input id="photo" type="file" accept="image/jpeg,image/png,image/webp,image/gif">
+        <p class="muted small" style="margin-top:6px">Las fotos se revisan automáticamente: no se aceptan imágenes inapropiadas ni documentos o tarjetas con números a la vista (DNI, número de trámite, etc.). Si te la rechazamos, tapá esos datos y subila de nuevo.</p>
         <div class="preview-box" id="photoPreview" hidden></div>
 
         <div class="error-msg" id="nerr" hidden></div>
@@ -714,11 +738,12 @@ function viewNew() {
       const file = $('#photo').files[0];
       if (file) {
         if (file.size > 5 * 1024 * 1024) throw new Error('La foto supera los 5 MB.');
-        const safe = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-        const path = `${state.user.id}/${Date.now()}-${safe}`;
-        const up = await sb.storage.from('item-photos').upload(path, file, { contentType: file.type });
-        if (up.error) throw up.error;
-        photo_url = sb.storage.from('item-photos').getPublicUrl(path).data.publicUrl;
+        if (!ALLOWED_PHOTO_TYPES.includes(file.type)) {
+          throw new Error('Formato de foto no admitido. Usá JPG, PNG, WEBP o GIF.');
+        }
+        btn.textContent = 'Revisando la foto…';
+        photo_url = await uploadAndReviewPhoto(file);
+        btn.textContent = 'Publicando…';
       }
 
       const type = typeSel.value;
@@ -743,6 +768,7 @@ function viewNew() {
       box.textContent = friendlyError(err);
       box.hidden = false;
       btn.disabled = false;
+      btn.textContent = 'Publicar en fiubaLost';
     }
   });
 }
